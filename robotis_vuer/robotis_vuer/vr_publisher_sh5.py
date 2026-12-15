@@ -638,6 +638,7 @@ class VRTrajectoryPublisher(VRInputGuard, Node):
             f'VR publishing is {vr_status} by default. '
             'Use hand gesture (one pinch + one squeeze for 3s) to toggle.'
         )
+
     def odom_callback(self, msg):
         """Receive robot odometry for base control."""
         self.current_odom = msg

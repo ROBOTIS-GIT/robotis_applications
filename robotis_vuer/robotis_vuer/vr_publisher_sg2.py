@@ -1335,7 +1335,6 @@ class VRTrajectoryPublisher(Node):
             if self.arm_requested and (issue := self._input_issue(now)):
                 self._stop_for_input_loss(issue)
 
-
             left_state = data.get('leftState')
             if isinstance(left_state, dict):
                 self.left_controller_state = left_state
@@ -1458,7 +1457,8 @@ class VRTrajectoryPublisher(Node):
             self.left_controller_state, self.right_controller_state
         ))
         if not self._both_squeezes_active() or both_b:
-            self._publish_reactivate(False, reason='both B buttons' if both_b else 'squeeze released')
+            reason = 'both B buttons' if both_b else 'squeeze released'
+            self._publish_reactivate(False, reason=reason)
         elif both_a and not self.both_a_buttons_pressed_prev:
             self._publish_reactivate(True, reason='both A buttons')
         self.both_a_buttons_pressed_prev = both_a
