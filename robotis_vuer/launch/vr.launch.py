@@ -31,6 +31,10 @@ def generate_launch_description():
         description='VR model to run: sg2, sh5, hx5, or w2',
     )
 
+    reactivate_arg = DeclareLaunchArgument(
+        'reactivate_topic', default_value='/reactivate',
+        description='Cyclo Control activation topic for SH5, SG2 and W2',
+    )
     model = LaunchConfiguration('model')
     sg2_node = Node(
         package='robotis_vuer',
@@ -73,8 +77,20 @@ def generate_launch_description():
         ),
     )
 
+    watchdog = Node(
+        package='robotis_vuer',
+        executable='vr_watchdog',
+        parameters=[{'reactivate_topic': LaunchConfiguration('reactivate_topic')}],
+        output='screen',
+        respawn=True,
+        respawn_delay=0.25,
+        condition=IfCondition(PythonExpression(["'", model, "' in ('sh5', 'sg2', 'w2')"])),
+    )
+
     return LaunchDescription([
         model_arg,
+        reactivate_arg,
+        watchdog,
         sg2_node,
         w2_node,
         sh5_node,

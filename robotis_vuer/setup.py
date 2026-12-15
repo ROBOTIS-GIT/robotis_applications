@@ -33,6 +33,7 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
+            'vr_watchdog = robotis_vuer.vr_watchdog:main',
             'vr_publisher_hx5 = robotis_vuer.vr_publisher_hx5:main',
             'vr_publisher_sg2 = robotis_vuer.vr_publisher_sg2:main',
             'vr_publisher_w2 = robotis_vuer.vr_publisher_w2:main',

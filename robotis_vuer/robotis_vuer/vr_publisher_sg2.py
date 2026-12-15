@@ -20,16 +20,19 @@ import asyncio
 import os
 import socket
 import threading
+import time
 
 from geometry_msgs.msg import Point, PoseStamped, Quaternion, Twist
 import nest_asyncio
 import numpy as np
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from robotis_vuer.vr_publisher_lease import VRPublisherLease
 from scipy.spatial.transform import Rotation as R
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Bool, Float32
+from std_msgs.msg import Float32
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from vuer import Vuer
 from vuer.schemas import Body, MotionControllers, Scene
@@ -95,7 +98,7 @@ class VRTrajectoryPublisher(Node):
         self.declare_parameter('goal_pose_squeeze_threshold', 0.8)
 
         # VR publishing control flag
-        self.vr_publishing_enabled = True  # Default: disabled
+        self.vr_publishing_enabled = True
 
         # VR Server setup
         current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -183,13 +186,8 @@ class VRTrajectoryPublisher(Node):
             PoseStamped, '/r_shoulder_pose', self.vr_stream_qos
         )
 
-        # Reactivate topic publisher
-        self.declare_parameter('reactivate_topic', '/reactivate')
-        self.reactivate_topic = str(self.get_parameter('reactivate_topic').value)
-        self.reactivate_pub = self.create_publisher(Bool, self.reactivate_topic, 10)
-        self.both_a_buttons_pressed_prev = False
-        self.both_b_buttons_pressed_prev = False
-        self.last_reactivate_state = None
+        self.arm_requested = False
+        self.both_a_buttons_pressed_prev = True
 
         self.joint_states_sub = self.create_subscription(
             JointState,
@@ -393,6 +391,15 @@ class VRTrajectoryPublisher(Node):
         self.controller_log_counter = 0
         self.log_every_n = self.fps
 
+        self.control_lock = threading.RLock()
+        self.current_session = None
+        self.last_controller_time = self.last_body_time = self.last_feedback_time = None
+        self.watchdog_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.publisher_lease = VRPublisherLease(self, self.watchdog_clock)
+        self.input_watchdog = self.create_timer(
+            0.05, self.check_input_watchdog, clock=self.watchdog_clock
+        )
+
         # Async setup
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
@@ -400,8 +407,8 @@ class VRTrajectoryPublisher(Node):
 
         self.get_logger().info('VR Trajectory Publisher node has been started')
         self.get_logger().info(
-            'VR publishing is DISABLED by default. '
-            'Send /vr_control/toggle message (True=enable, False=disable).'
+            'Press both A buttons to start arm teleop while squeezing both controllers. '
+            'Press both B buttons or release either squeeze to stop.'
         )
         self.get_logger().info(
             f'Stick swap config: left_stick_swap_xy={self.left_stick_swap_xy}, '
@@ -450,19 +457,48 @@ class VRTrajectoryPublisher(Node):
         """Check if value is valid float (excluding NaN, inf)."""
         return isinstance(value, (int, float)) and np.isfinite(value)
 
-    def _publish_reactivate(self, enabled, reason=None, force_log=False):
-        """Publish reactivate Bool message without blocking event callbacks."""
-        msg = Bool()
-        msg.data = bool(enabled)
-        self.reactivate_pub.publish(msg)
-        if force_log or self.last_reactivate_state != msg.data:
-            state_text = 'True' if msg.data else 'False'
-            reason_text = f' ({reason})' if reason else ''
-            self.get_logger().info(
-                f'Reactivate topic "{self.reactivate_topic}" published with '
-                f'{state_text}{reason_text}'
-            )
-        self.last_reactivate_state = msg.data
+    def is_vr_publishing_active(self):
+        """Report the arm enable request to the separate watchdog."""
+        return self.arm_requested
+
+    def _publish_reactivate(self, enabled, reason):
+        if enabled:
+            issue = self._input_issue(time.monotonic())
+            if issue:
+                self.get_logger().warning(f'Arm start rejected: {issue}.')
+                return
+        if self.arm_requested != enabled:
+            self.arm_requested = enabled
+            self.publisher_lease.send()
+            self.get_logger().info(f'Arm teleop enabled={enabled}: {reason}.')
+
+    def _input_issue(self, now):
+        for last, limit, reason in (
+            (self.last_feedback_time, 0.25, 'joint feedback expired'),
+            (self.last_controller_time, 0.5, 'controller tracking expired'),
+            (self.last_body_time, 0.5, 'body tracking expired'),
+        ):
+            if last is None or now - last >= limit:
+                return reason
+        return self.publisher_lease.issue()
+
+    def _stop_for_input_loss(self, issue):
+        self.both_a_buttons_pressed_prev = True
+        self.pending_body_pose_frame = self.pending_controller_pose_frame = False
+        self.left_controller_matrix = self.right_controller_matrix = None
+        self._publish_reactivate(False, reason=issue)
+        self.cmd_vel_pub.publish(Twist())
+        self.last_cmd_vel_command = (0.0, 0.0, 0.0)
+
+    def check_input_watchdog(self):
+        with self.control_lock:
+            now = time.monotonic()
+            if self.arm_requested and (issue := self._input_issue(now)):
+                self._stop_for_input_loss(issue)
+            if (self.last_controller_time is not None
+                    and now - self.last_controller_time >= 0.5):
+                self.last_controller_time = None
+                self._stop_for_input_loss('controller stream interrupted')
 
     def _both_squeezes_active(self):
         """Return True while both squeeze inputs stay above threshold."""
@@ -490,6 +526,21 @@ class VRTrajectoryPublisher(Node):
         return float(np.clip(calibrated, 0.0, 1.0))
 
     def joint_states_callback(self, msg):
+        with self.control_lock:
+            now = time.monotonic()
+            if (self.arm_requested and self.last_feedback_time is not None
+                    and now - self.last_feedback_time >= 0.25):
+                self._stop_for_input_loss('joint feedback interrupted')
+            if (not msg.name or len(msg.name) != len(msg.position)
+                    or not np.isfinite(msg.position).all()):
+                self.last_feedback_time = None
+                if self.arm_requested:
+                    self._stop_for_input_loss('invalid joint feedback')
+                return
+            self.last_feedback_time = now
+            self._store_joint_states(msg)
+
+    def _store_joint_states(self, msg):
         """Receive current joint states for incremental joystick control."""
         self.current_joint_states = msg
         if 'lift_joint' in msg.name:
@@ -593,7 +644,7 @@ class VRTrajectoryPublisher(Node):
     def can_publish_goal_pose(self):
         """Safety gate for goal_pose topics."""
         return (
-            self.vr_publishing_enabled and
+            self.vr_publishing_enabled and self.arm_requested and self.publisher_lease.enabled and
             self.left_squeeze_value >= self.goal_pose_squeeze_threshold and
             self.right_squeeze_value >= self.goal_pose_squeeze_threshold
         )
@@ -1161,6 +1212,12 @@ class VRTrajectoryPublisher(Node):
         """Run main controller/body tracking session."""
         try:
             fps = self.fps
+            with self.control_lock:
+                if session is not self.current_session:
+                    if self.current_session is not None:
+                        self._stop_for_input_loss('VR session changed')
+                    self.current_session = session
+                    self.last_controller_time = self.last_body_time = None
             self.get_logger().info('Starting controller/body tracking session')
             session.set @ Scene(
                 Body(
@@ -1190,7 +1247,12 @@ class VRTrajectoryPublisher(Node):
             self.get_logger().error(f'Error in controller/body tracking session: {e}')
 
     async def on_body_tracking_move(self, event, session):
-        """Handle body tracking events and update head transform for controller-relative pose."""
+        """Handle body tracking for the current XR session."""
+        with self.control_lock:
+            if session is self.current_session:
+                self._handle_body_tracking_move(event)
+
+    def _handle_body_tracking_move(self, event):
         try:
             if not self.vr_publishing_enabled:
                 return
@@ -1220,6 +1282,13 @@ class VRTrajectoryPublisher(Node):
             if abs(float(np.linalg.det(head_matrix[:3, :3]))) < 1e-6:
                 return
 
+            now = time.monotonic()
+            if (self.arm_requested and self.last_body_time is not None
+                    and now - self.last_body_time >= 0.5):
+                self._stop_for_input_loss('body tracking interrupted')
+            self.last_body_time = now
+            if self.arm_requested and (issue := self._input_issue(now)):
+                self._stop_for_input_loss(issue)
             self.head_transform_matrix = head_matrix
             try:
                 self.head_inverse_matrix = np.linalg.inv(head_matrix)
@@ -1245,7 +1314,12 @@ class VRTrajectoryPublisher(Node):
             self.get_logger().error(f'Error in body tracking event: {e}')
 
     async def on_controller_move(self, event, session):
-        """Handle Meta Quest controller events (CONTROLLER_MOVE)."""
+        """Handle controller messages for the current XR session."""
+        with self.control_lock:
+            if session is self.current_session:
+                self._handle_controller_move(event)
+
+    def _handle_controller_move(self, event):
         try:
             if not self.vr_publishing_enabled:
                 return
@@ -1253,6 +1327,14 @@ class VRTrajectoryPublisher(Node):
                 return
 
             data = event.value
+            now = time.monotonic()
+            if (self.last_controller_time is not None
+                    and now - self.last_controller_time >= 0.5):
+                self._stop_for_input_loss('controller stream interrupted')
+            self.last_controller_time = now
+            if self.arm_requested and (issue := self._input_issue(now)):
+                self._stop_for_input_loss(issue)
+
 
             left_state = data.get('leftState')
             if isinstance(left_state, dict):
@@ -1317,53 +1399,19 @@ class VRTrajectoryPublisher(Node):
             # Process thumbstick for lift/head/cmd_vel control.
             self.process_thumbstick()
 
-            # Publish reactivate when both A or both B buttons are pressed
-            # (rising edge only).
-            left_a = (
-                bool(self.left_controller_state.get('aButton', False))
-                if isinstance(self.left_controller_state, dict) else False
-            )
-            right_a = (
-                bool(self.right_controller_state.get('aButton', False))
-                if isinstance(self.right_controller_state, dict) else False
-            )
-            both_a_now = left_a and right_a
-            if both_a_now and not self.both_a_buttons_pressed_prev:
-                self._publish_reactivate(True, reason='both A buttons', force_log=True)
-            self.both_a_buttons_pressed_prev = both_a_now
-
-            left_b = (
-                bool(self.left_controller_state.get('bButton', False))
-                if isinstance(self.left_controller_state, dict) else False
-            )
-            right_b = (
-                bool(self.right_controller_state.get('bButton', False))
-                if isinstance(self.right_controller_state, dict) else False
-            )
-            both_b_now = left_b and right_b
-            if both_b_now and not self.both_b_buttons_pressed_prev:
-                self._publish_reactivate(False, reason='both B buttons', force_log=True)
-            self.both_b_buttons_pressed_prev = both_b_now
-
-            if not self._both_squeezes_active():
-                self._publish_reactivate(False, reason='squeeze released')
-
-            left_matrix_raw = data.get('left')
-            if isinstance(left_matrix_raw, (list, np.ndarray)) and len(left_matrix_raw) == 16:
-                self.left_controller_matrix = np.asarray(
-                    left_matrix_raw, dtype=np.float64
-                ).reshape(4, 4, order='F')
-
-            right_matrix_raw = data.get('right')
-            if isinstance(right_matrix_raw, (list, np.ndarray)) and len(right_matrix_raw) == 16:
-                self.right_controller_matrix = np.asarray(
-                    right_matrix_raw, dtype=np.float64
-                ).reshape(4, 4, order='F')
-            if (
-                isinstance(left_matrix_raw, (list, np.ndarray)) and len(left_matrix_raw) == 16
-            ) or (
-                isinstance(right_matrix_raw, (list, np.ndarray)) and len(right_matrix_raw) == 16
-            ):
+            self.pending_controller_pose_frame = False
+            self.left_controller_matrix = self.right_controller_matrix = None
+            for side in ('left', 'right'):
+                raw = data.get(side)
+                if isinstance(raw, (list, np.ndarray)) and len(raw) == 16:
+                    matrix = np.asarray(raw, dtype=np.float64).reshape(4, 4, order='F')
+                    if np.isfinite(matrix).all() and abs(np.linalg.det(matrix[:3, :3])) > 1e-6:
+                        setattr(self, f'{side}_controller_matrix', matrix)
+            if self.left_controller_matrix is None or self.right_controller_matrix is None:
+                if self.arm_requested:
+                    self._stop_for_input_loss('controller pose missing')
+            else:
+                self._update_arm_buttons()
                 self.pending_controller_pose_frame = True
                 self._publish_synced_pose_frame_if_ready()
 
@@ -1402,12 +1450,24 @@ class VRTrajectoryPublisher(Node):
         except Exception as e:
             self.get_logger().error(f'Error in controller move event: {e}')
 
+    def _update_arm_buttons(self):
+        both_a = all(state.get('aButton', False) for state in (
+            self.left_controller_state, self.right_controller_state
+        ))
+        both_b = all(state.get('bButton', False) for state in (
+            self.left_controller_state, self.right_controller_state
+        ))
+        if not self._both_squeezes_active() or both_b:
+            self._publish_reactivate(False, reason='both B buttons' if both_b else 'squeeze released')
+        elif both_a and not self.both_a_buttons_pressed_prev:
+            self._publish_reactivate(True, reason='both A buttons')
+        self.both_a_buttons_pressed_prev = both_a
+
     def __del__(self):
         try:
-            if hasattr(self, 'vuer'):
-                self.loop.run_until_complete(self.vuer.stop())
-            if hasattr(self, 'loop'):
-                self.loop.close()
+            loop = getattr(self, 'loop', None)
+            if loop is not None and not loop.is_running() and not loop.is_closed():
+                loop.close()
         except Exception as e:
             self.get_logger().error(f'Error in cleanup: {e}')
 

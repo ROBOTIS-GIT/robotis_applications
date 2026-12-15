@@ -21,6 +21,7 @@ import math
 import os
 import socket
 import threading
+import time
 import traceback
 from typing import Sequence
 
@@ -29,11 +30,14 @@ from nav_msgs.msg import Odometry
 import nest_asyncio
 import numpy as np
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from robotis_interfaces.msg import HandJoints
+from robotis_vuer.vr_input_guard import VRInputGuard
+from robotis_vuer.vr_publisher_lease import VRPublisherLease
 from scipy.spatial.transform import Rotation as R
-from sensor_msgs.msg import CompressedImage
+from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import Bool
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from vuer import Vuer
@@ -177,7 +181,7 @@ RIGHT_JOINT_NAMES = [
 EYE_NECK_OFFSET_Z = -0.25  # z offset occurs when vr headset is worn on neck
 
 
-class VRTrajectoryPublisher(Node):
+class VRTrajectoryPublisher(VRInputGuard, Node):
 
     def __init__(self):
         super().__init__('vr_trajectory_publisher')
@@ -460,19 +464,6 @@ class VRTrajectoryPublisher(Node):
             PoseStamped, '/r_shoulder_pose', self.vr_stream_qos
         )
 
-        # Reactivate topic publisher (sync arm controller on gesture toggle)
-        self.reactivate_pub = self.create_publisher(
-            Bool,
-            '/reactivate',
-            10
-        )
-        self.vr_reactivate_topic = '/vr/reactivate'
-        self.reactivate_sub = self.create_subscription(
-            Bool,
-            self.vr_reactivate_topic,
-            self.reactivate_callback,
-            10,
-        )
         self.odom_sub = self.create_subscription(
             Odometry, '/odom', self.odom_callback, self.vr_stream_qos
         )
@@ -600,6 +591,7 @@ class VRTrajectoryPublisher(Node):
         self.hand_log_counter = 0
         self.wrist_debug_log_counter = 0
         self.wrist_debug_log_every_n = 30
+        self.gesture_start_armed = False
         self.gesture_hold_duration_sec = 3.0
         self.gesture_combo_hold_start_time = None
         self.gesture_toggle_latched = False
@@ -609,6 +601,31 @@ class VRTrajectoryPublisher(Node):
         self.status_timer = self.create_timer(3.0, self.log_status)
         self.head_log_counter = 0
         self.log_every_n = self.fps
+
+        # Serialize ROS callbacks with the Vuer thread while checking or publishing motion.
+        self.control_lock = threading.RLock()
+        self.vr_input_timeout_sec = 0.5
+        # Trip before VRController's default 0.5s joint-state recovery watchdog.
+        self.feedback_timeout_sec = 0.25
+        self.last_feedback_time = None
+        self.last_body_time = None
+        self.body_session = None
+        self.hand_session = None
+        self.last_hand_frame = None
+        self.last_hand_time = None
+        joint_states_topic = self.declare_parameter('joint_states_topic', '/joint_states').value
+        self.feedback_sub = self.create_subscription(
+            JointState, joint_states_topic, self.joint_feedback_callback, self.vr_stream_qos
+        )
+        self.watchdog_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.input_watchdog = self.create_timer(
+            0.05, self.check_input_watchdog, clock=self.watchdog_clock
+        )
+
+        self.publisher_lease = VRPublisherLease(self, self.watchdog_clock)
+        self.reactivate_sub = self.create_subscription(
+            Bool, '/vr/reactivate', self.reactivate_callback, 10
+        )
 
         # Async event loop for Vuer server
         self.loop = asyncio.new_event_loop()
@@ -621,28 +638,24 @@ class VRTrajectoryPublisher(Node):
             f'VR publishing is {vr_status} by default. '
             'Use hand gesture (one pinch + one squeeze for 3s) to toggle.'
         )
-        self.get_logger().info(
-            f'External reactivate override topic: {self.vr_reactivate_topic}'
-        )
-
     def odom_callback(self, msg):
         """Receive robot odometry for base control."""
         self.current_odom = msg
 
     def reactivate_callback(self, msg):
-        """Apply immediate VR publishing state from /vr/reactivate topic."""
-        new_state = bool(msg.data)
-        # Topic command is immediate, then control returns to internal logic
-        self._set_vr_publishing_enabled(new_state, reset_references=new_state)
-        self._publish_reactivate_state(new_state)
-        state_text = 'ENABLED' if new_state else 'DISABLED'
-        self.get_logger().info(
-            f'[OVERRIDE] VR publishing set to {state_text}.'
-        )
-
-    def is_vr_publishing_active(self):
-        """Return current VR publishing state."""
-        return bool(self.vr_publishing_enabled)
+        """Apply an explicit request through the same safety gate as the gesture."""
+        with self.control_lock:
+            self._cancel_gesture_start()
+            # A held combo cannot toggle immediately after an external request.
+            self.gesture_toggle_latched = True
+            if msg.data:
+                issue = self._input_issue(time.monotonic())
+                if issue:
+                    self._stop_for_input_loss(issue)
+                    self.get_logger().warning(f'[OVERRIDE] Start rejected: {issue}.')
+                    return
+            self._set_vr_publishing_enabled(bool(msg.data), reset_references=bool(msg.data))
+            self.publisher_lease.send()
 
     def _set_vr_publishing_enabled(self, new_state, reset_references=False):
         """Apply VR publishing state and reset references when enabling."""
@@ -1207,7 +1220,10 @@ class VRTrajectoryPublisher(Node):
         """Run main hand tracking session."""
         try:
             fps = self.fps
-            self.current_session = session
+            with self.control_lock:
+                if self.current_session is not session:
+                    self._stop_for_input_loss('VR session changed')
+                    self.current_session = session
             self.get_logger().info('Starting hand tracking session')
 
             bg_children = [
@@ -1243,103 +1259,13 @@ class VRTrajectoryPublisher(Node):
         except Exception as e:
             self.get_logger().error(f'Error in hand tracking session: {e}')
 
-    def _is_toggle_gesture_active(self, left_state, right_state):
-        """Return True when one hand pinches and the other hand squeezes."""
-        if left_state is None or right_state is None:
-            return False
-        return (
-            (left_state['pinch'] and right_state['squeeze'])
-            or (right_state['pinch'] and left_state['squeeze'])
-        )
-
-    def _publish_reactivate_state(self, enabled):
-        """Publish /reactivate Bool for arm-controller start/pause."""
-        if not rclpy.ok():
-            return
-        self.reactivate_pub.publish(Bool(data=bool(enabled)))
-
-    def _update_gesture_toggle(self, left_state, right_state):
-        """Toggle VR publishing after holding the gesture combo for 3 seconds."""
-        combo_active = self._is_toggle_gesture_active(left_state, right_state)
-        now_sec = self.get_clock().now().nanoseconds / 1e9
-
-        if not combo_active:
-            if self.gesture_combo_active_prev and not self.gesture_toggle_latched:
-                self.get_logger().info(
-                    '[GESTURE] Toggle gesture interrupted.'
-                )
-            self.gesture_combo_hold_start_time = None
-            self.gesture_toggle_latched = False
-            self.gesture_countdown_last_logged_sec = None
-            self.gesture_combo_active_prev = False
-            return
-
-        if self.gesture_combo_hold_start_time is None:
-            self.gesture_combo_hold_start_time = now_sec
-            self.gesture_countdown_last_logged_sec = None
-            target_state = 'ENABLE' if not self.is_vr_publishing_active() else 'PAUSE'
-            self.get_logger().info(
-                f'[GESTURE] Toggle detected. Hold for 3.0s to {target_state} VR teleop.'
-            )
-            self.gesture_combo_active_prev = True
-            return
-
-        held_sec = now_sec - self.gesture_combo_hold_start_time
-        remaining_sec = max(0.0, self.gesture_hold_duration_sec - held_sec)
-        countdown_sec = int(math.ceil(remaining_sec))
-        if (
-            not self.gesture_toggle_latched
-            and held_sec < self.gesture_hold_duration_sec
-            and countdown_sec != self.gesture_countdown_last_logged_sec
-        ):
-            self.get_logger().info(
-                f'[GESTURE] Hold countdown: {countdown_sec}s'
-            )
-            self.gesture_countdown_last_logged_sec = countdown_sec
-
-        if held_sec < self.gesture_hold_duration_sec or self.gesture_toggle_latched:
-            return
-
-        new_state = not self.is_vr_publishing_active()
-        self._set_vr_publishing_enabled(new_state, reset_references=new_state)
-        self._publish_reactivate_state(new_state)
-        status_text = 'activated' if new_state else 'disabled'
-        self.get_logger().info(f'[GESTURE] VR teleop {status_text}.')
-        self.gesture_toggle_latched = True
-        self.gesture_countdown_last_logged_sec = None
-        self.gesture_combo_active_prev = True
-
-    async def on_hand_move(self, event, session):
-        """Handle hand movement events."""
-        try:
-            if not isinstance(event.value, dict):
-                return
-
-            left_state = self._extract_gesture_state(event.value.get('leftState'))
-            right_state = self._extract_gesture_state(event.value.get('rightState'))
-            self._update_gesture_toggle(left_state, right_state)
-
-            # Only store hand data; processing happens in on_body_tracking_move
-            # with same-frame head
-            if 'left' in event.value:
-                left_data = event.value['left']
-                if isinstance(left_data, (list, np.ndarray)) and len(left_data) == 400:
-                    self.left_hand_data = (
-                        left_data if isinstance(left_data, np.ndarray)
-                        else np.asarray(left_data, dtype=np.float64)
-                    )
-            if 'right' in event.value:
-                right_data = event.value['right']
-                if isinstance(right_data, (list, np.ndarray)) and len(right_data) == 400:
-                    self.right_hand_data = (
-                        right_data if isinstance(right_data, np.ndarray)
-                        else np.asarray(right_data, dtype=np.float64)
-                    )
-
-        except Exception as e:
-            self.get_logger().error(f'Error in hand move event: {e}')
-
     async def on_body_tracking_move(self, event, session):
+        with self.control_lock:
+            if session is not self.current_session:
+                return
+            self._handle_body_tracking_move(event, session)
+
+    def _handle_body_tracking_move(self, event, session):
         """
         Handle body tracking events (head, lift, base, elbow poses).
 
@@ -1350,11 +1276,14 @@ class VRTrajectoryPublisher(Node):
         try:
             if not rclpy.ok():
                 return
-            if not self.is_vr_publishing_active():
-                self.publish_zero_hand_joint_trajectories()
-                return
+            now = time.monotonic()
+            if (self.body_session is session and self.last_body_time is not None
+                    and now - self.last_body_time >= self.vr_input_timeout_sec):
+                self._stop_for_input_loss('body frames interrupted')
 
             if not isinstance(event.value, dict) or not event.value:
+                self.last_body_time = None
+                self._stop_for_input_loss('invalid body tracking')
                 return
 
             body_data = (
@@ -1362,6 +1291,8 @@ class VRTrajectoryPublisher(Node):
                 if isinstance(event.value, dict) else None
             )
             if not isinstance(body_data, (list, tuple, np.ndarray)):
+                self.last_body_time = None
+                self._stop_for_input_loss('missing body tracking')
                 return
             body_array = (
                 body_data if isinstance(body_data, np.ndarray)
@@ -1371,6 +1302,22 @@ class VRTrajectoryPublisher(Node):
             # --- Head joint: for all head-related processing ---
             # get_body_joint_matrix_from_flat now rejects degenerate matrices (det~0)
             head_matrix = self.get_body_joint_matrix_from_flat(body_array, 'head')
+            if head_matrix is None or not np.isfinite(head_matrix).all():
+                self.last_body_time = None
+                self._stop_for_input_loss('invalid head tracking')
+                return
+            self.body_session = session
+            self.last_body_time = now
+            if not self.is_vr_publishing_active():
+                self.publish_zero_hand_joint_trajectories()
+                return
+            issue = self._input_issue(now)
+            if issue:
+                self._stop_for_input_loss(issue)
+                return
+            if not self.publisher_lease.enabled:
+                return
+
             if head_matrix is not None:
                 self.head_transform_matrix = head_matrix
                 self.head_inverse_matrix = np.linalg.inv(head_matrix)
@@ -1660,6 +1607,8 @@ class VRTrajectoryPublisher(Node):
                     or 'Destroyable' in str(type(e).__name__)
                     or 'destruction' in str(e).lower()):
                 return
+            self.last_body_time = None
+            self._stop_for_input_loss('body tracking processing failed')
             self.get_logger().error(f'Error in body tracking event: {e}')
 
     def get_body_joint_matrix_from_flat(self, body_array, joint_name):
@@ -1784,29 +1733,6 @@ class VRTrajectoryPublisher(Node):
         s0 = math.cos(theta) - dot * sin_theta / sin_theta_0
         s1 = sin_theta / sin_theta_0
         return s0 * q0 + s1 * q1
-
-    def _extract_gesture_state(self, hand_state):
-        """Extract hand gesture booleans/values from dict-like/object payload."""
-        if hand_state is None:
-            return None
-        if isinstance(hand_state, dict):
-            return {
-                'pinch': bool(hand_state.get('pinch', False)),
-                'squeeze': bool(hand_state.get('squeeze', False)),
-                'tap': bool(hand_state.get('tap', False)),
-                'pinchValue': float(hand_state.get('pinchValue', 0.0)),
-                'squeezeValue': float(hand_state.get('squeezeValue', 0.0)),
-                'tapValue': float(hand_state.get('tapValue', 0.0)),
-            }
-
-        return {
-            'pinch': bool(getattr(hand_state, 'pinch', False)),
-            'squeeze': bool(getattr(hand_state, 'squeeze', False)),
-            'tap': bool(getattr(hand_state, 'tap', False)),
-            'pinchValue': float(getattr(hand_state, 'pinchValue', 0.0)),
-            'squeezeValue': float(getattr(hand_state, 'squeezeValue', 0.0)),
-            'tapValue': float(getattr(hand_state, 'tapValue', 0.0)),
-        }
 
     def apply_elbow_wrist_safety(self, side, pose_role, position):
         """Clamp wrist-elbow distance to safety limit (wrist has priority)."""
