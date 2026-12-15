@@ -2,6 +2,12 @@
 Changelog for package robotis_vuer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+1.2.0 (2026-12-15)
+------------------
+* Stop teleoperation when tracking or joint feedback is lost or the VR publisher exits.
+* Require a fresh start after recovery. Keep SH5 gestures and the /vr/reactivate override, and retain SG2/W2 controller buttons and squeeze-to-stop.
+* Contributors: Yeonguk Kim
+
 1.1.1 (2026-11-16)
 ------------------
 * Renamed the F2 VR publisher and launch model selection to W2

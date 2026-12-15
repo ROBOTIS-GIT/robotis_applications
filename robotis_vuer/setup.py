@@ -12,7 +12,7 @@ author_emails = ', '.join(email for _, email in authors_info)
 
 setup(
     name=package_name,
-    version='1.1.1',
+    version='1.2.0',
     packages=find_packages(exclude=['test']),
     data_files=[
         ('share/ament_index/resource_index/packages',
@@ -33,6 +33,7 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
+            'vr_watchdog = robotis_vuer.vr_watchdog:main',
             'vr_publisher_hx5 = robotis_vuer.vr_publisher_hx5:main',
             'vr_publisher_sg2 = robotis_vuer.vr_publisher_sg2:main',
             'vr_publisher_w2 = robotis_vuer.vr_publisher_w2:main',
