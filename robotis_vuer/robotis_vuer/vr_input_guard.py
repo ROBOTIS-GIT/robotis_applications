@@ -23,6 +23,7 @@ import numpy as np
 
 
 class VRInputGuard:
+
     def joint_feedback_callback(self, msg):
         with self.control_lock:
             now = time.monotonic()

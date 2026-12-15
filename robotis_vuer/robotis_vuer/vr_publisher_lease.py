@@ -23,6 +23,7 @@ from std_msgs.msg import UInt64MultiArray
 
 
 class VRPublisherLease:
+
     def __init__(self, node, clock):
         self.node = node
         self.process = time.monotonic_ns()
