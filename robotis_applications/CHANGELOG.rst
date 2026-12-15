@@ -2,6 +2,12 @@
 Changelog for package robotis_applications
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+1.2.0 (2026-12-15)
+------------------
+* Add a VR watchdog for SH5, SG2, and W2 to stop teleoperation on input loss or publisher exit.
+* Keep the HX5 launch and model-specific controls.
+* Contributors: Yeonguk Kim
+
 1.1.1 (2026-11-16)
 ------------------
 * Renamed F2 VR teleoperation to W2
