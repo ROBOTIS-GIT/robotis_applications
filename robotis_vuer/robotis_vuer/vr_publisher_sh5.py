@@ -185,6 +185,7 @@ class VRTrajectoryPublisher(VRInputGuard, Node):
 
     def __init__(self):
         super().__init__('vr_trajectory_publisher')
+        model = self.declare_parameter('model', 'sh5').value
         self.get_logger().set_level(rclpy.logging.LoggingSeverity.INFO)
         self.left_joint_names = list(LEFT_JOINT_NAMES)
         self.right_joint_names = list(RIGHT_JOINT_NAMES)
@@ -359,7 +360,8 @@ class VRTrajectoryPublisher(VRInputGuard, Node):
         }
 
         self.get_logger().info(
-            f'Whole-body: lift={self.enable_lift_publishing}, base={self.enable_base_publishing}, '
+            f'Model={model}, lift={self.enable_lift_publishing}, '
+            f'base={self.enable_base_publishing}, '
             f'base_linear_kp={self.base_linear_kp}, base_angular_kp={self.base_angular_kp}, '
             f'base_debug_topics={self.enable_base_debug_topics}, vr_image={self.enable_vr_image}'
         )
@@ -518,7 +520,7 @@ class VRTrajectoryPublisher(VRInputGuard, Node):
             [0.0, 1.0, 0.0],
         ], dtype=np.float64)
         self.body_head_to_ros_rot = R.from_matrix(self.BODY_HEAD_TO_ROS_POSITION)
-        self.zedm_to_base_offset = np.array([
+        self.head_to_base_offset = np.array([
             0.0 - 0.0238122 - 0.040 - 0.049483 - 0.0055,
             0.0 + 0.0 + 0.0 + 0.0 + 0.0,
             -0.01325 + 0.0242094 - 0.054 - 0.102130 - 1.4316,
@@ -937,7 +939,7 @@ class VRTrajectoryPublisher(VRInputGuard, Node):
         # Position: head-relative in VR world axes, then vr_to_ros;
         # no head rotation (axes match base_link).
         scaled_pos = camera_relative_position * vr_scale
-        base_position = scaled_pos - self.zedm_to_base_offset
+        base_position = scaled_pos - self.head_to_base_offset
 
         # Only couple head-height changes into arm Z when lift publishing is enabled.
         if (

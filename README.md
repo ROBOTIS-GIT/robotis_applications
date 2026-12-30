@@ -51,6 +51,12 @@ or shortcut:
 vr model:=sh5
 ```
 
+Run W2 with HX5 hands:
+
+```bash
+ros2 launch robotis_vuer vr.launch.py model:=w2_hx5
+```
+
 Run SG2:
 
 ```bash

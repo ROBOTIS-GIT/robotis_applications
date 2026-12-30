@@ -27,13 +27,13 @@ def generate_launch_description():
     model_arg = DeclareLaunchArgument(
         'model',
         default_value='sh5',
-        choices=['sg2', 'sh5', 'hx5', 'w2'],
-        description='VR model to run: sg2, sh5, hx5, or w2',
+        choices=['sg2', 'sh5', 'hx5', 'w2', 'w2_hx5'],
+        description='VR model to run: sg2, sh5, hx5, w2, or w2_hx5',
     )
 
     reactivate_arg = DeclareLaunchArgument(
         'reactivate_topic', default_value='/reactivate',
-        description='Cyclo Control activation topic for SH5, SG2 and W2',
+        description='Cyclo Control activation topic for follower VR sessions',
     )
     model = LaunchConfiguration('model')
     sg2_node = Node(
@@ -56,14 +56,15 @@ def generate_launch_description():
             PythonExpression(["'", model, "' == 'w2'"])
         ),
     )
-    sh5_node = Node(
+    hx5_follower_node = Node(
         package='robotis_vuer',
         executable='vr_publisher_sh5',
         name='vr_publisher_sh5',
+        parameters=[{'model': model}],
         output='screen',
         emulate_tty=True,
         condition=IfCondition(
-            PythonExpression(["'true' if '", model, "' == 'sh5' else 'false'"])
+            PythonExpression(["'", model, "' in ('sh5', 'w2_hx5')"])
         ),
     )
     hx5_node = Node(
@@ -84,7 +85,7 @@ def generate_launch_description():
         output='screen',
         respawn=True,
         respawn_delay=0.25,
-        condition=IfCondition(PythonExpression(["'", model, "' in ('sh5', 'sg2', 'w2')"])),
+        condition=IfCondition(PythonExpression(["'", model, "' != 'hx5'"])),
     )
 
     return LaunchDescription([
@@ -93,6 +94,6 @@ def generate_launch_description():
         watchdog,
         sg2_node,
         w2_node,
-        sh5_node,
+        hx5_follower_node,
         hx5_node,
     ])
