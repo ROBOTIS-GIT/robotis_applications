@@ -2,6 +2,10 @@
 Changelog for package robotis_vuer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+1.3.0 (2026-12-31)
+------------------
+* None
+
 1.2.0 (2026-12-15)
 ------------------
 * Stop teleoperation when tracking or joint feedback is lost or the VR publisher exits.

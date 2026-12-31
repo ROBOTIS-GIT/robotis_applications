@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="900" height="376" viewBox="0 0 900 376" role="img" aria-labelledby="title desc">
+  <title id="title">Coil Pro placement, viewed from above</title>
+  <desc id="desc">With the USB-C port at the bottom, positive X points right. Stand to the right of the Coil Pro, facing it, with both gloves on that side.</desc>
+  <defs>
+    <linearGradient id="rim" x2="0.35" y2="1">
+      <stop stop-color="#676970"/>
+      <stop offset=".5" stop-color="#33353a"/>
+      <stop offset="1" stop-color="#111216"/>
+    </linearGradient>
+    <linearGradient id="top" x2=".65" y2="1">
+      <stop stop-color="#3b3d43"/>
+      <stop offset=".55" stop-color="#26272c"/>
+      <stop offset="1" stop-color="#1d1e23"/>
+    </linearGradient>
+    <linearGradient id="shirt" x2=".9" y2=".25">
+      <stop stop-color="#8faed9"/>
+      <stop offset=".6" stop-color="#b6cfef"/>
+      <stop offset="1" stop-color="#d5e5fa"/>
+    </linearGradient>
+    <linearGradient id="sleeve" x2="0" y2="1">
+      <stop stop-color="#c7dcf8"/>
+      <stop offset=".5" stop-color="#a8c6ee"/>
+      <stop offset="1" stop-color="#86a8d8"/>
+    </linearGradient>
+    <radialGradient id="hair" cx=".68" cy=".27" r=".78">
+      <stop stop-color="#62636a"/>
+      <stop offset=".7" stop-color="#35363b"/>
+      <stop offset="1" stop-color="#222329"/>
+    </radialGradient>
+    <filter id="shadow" x="-45%" y="-45%" width="190%" height="210%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <filter id="contact" x="-35%" y="-35%" width="170%" height="190%">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+    <!-- Right arm, mirrored below the centreline for the left arm. -->
+    <g id="arm">
+      <path fill="url(#sleeve)" d="M746 111C745 88 736 70 715 67C679 60 622 64 574 77L580 117C624 112 659 119 699 129C726 135 746 128 746 111Z"/>
+      <path fill="#85a7d7" d="M574 77L585 74L592 116L580 118Z"/>
+      <g fill="url(#top)" stroke="#23252b" stroke-width="1.4" stroke-linejoin="round">
+        <path d="M580 80L553 80Q544 75 531 75L500 76C492 76 492 85 500 85L519 85
+                 L487 86C479 86 479 96 487 96L518 96L482 98C473 99 474 109 483 109L520 107
+                 L491 111C483 112 484 122 493 121L529 117Q535 117 531 121L514 134
+                 C507 140 514 147 521 144L547 130Q554 126 560 116L584 113Z"/>
+      </g>
+      <path fill="#4b4e57" d="M557 80L579 78Q584 92 586 114L563 117Z"/>
+      <rect x="529" y="84" width="29" height="27" rx="8" fill="#14151a" stroke="#555862"/>
+      <circle cx="543.5" cy="97.5" r="6.5" stroke="#c7ecff" stroke-width="3.5" fill="none"/>
+    </g>
+  </defs>
+
+  <rect width="900" height="376" rx="26" fill="#f5f5f7"/>
+  <!-- The USB-C connector is on the near face, left of the center. -->
+  <g transform="translate(166 182)">
+    <rect x="-76" y="-64" width="152" height="156" rx="21" fill="#111726" opacity=".19" filter="url(#shadow)"/>
+    <rect x="-77" y="-73" width="154" height="158" rx="20" fill="#14161c" opacity=".32" filter="url(#contact)"/>
+    <rect x="-79" y="-77" width="158" height="158" rx="21" fill="#121317"/>
+    <rect x="-79" y="-81" width="158" height="155" rx="21" fill="url(#rim)"/>
+    <rect x="-77.5" y="-79.5" width="155" height="151.5" rx="20" fill="url(#top)"/>
+    <circle cy="-4" r="25" fill="none" stroke="#d4f1f8" stroke-width="12"/>
+    <rect x="-51" y="73" width="30" height="9" rx="4.5" fill="#08090b" stroke="#b8bbc2" stroke-width="1.5"/>
+    <path d="M-44 77.5H-28" stroke="#b8bbc2" stroke-width="2" stroke-linecap="round"/>
+  </g>
+
+  <!-- Direction of the tracking half-space. -->
+  <path d="M295 182H509M488 161L509 182L488 203" fill="none" stroke="#0071e3"
+        stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Top view of the operator facing left. -->
+  <g transform="translate(42 0)">
+    <ellipse cx="715" cy="189" rx="65" ry="116" fill="#243f68" opacity=".12" filter="url(#shadow)"/>
+    <path fill="url(#shirt)" d="M695 66C739 62 764 109 766 182C764 255 739 302 695 298
+        C674 297 658 275 661 248Q670 182 661 116C658 89 674 67 695 65Z"/>
+    <use xlink:href="#arm"/>
+    <use xlink:href="#arm" transform="translate(0 364) scale(1 -1)"/>
+    <ellipse cx="694" cy="189" rx="61" ry="60" fill="#305379" opacity=".26" filter="url(#shadow)"/>
+    <path fill="#d89e7c" d="M658 151Q636 157 631 173L620 179Q616 182 620 185L631 191Q636 207 658 213Z"/>
+    <ellipse cx="680" cy="182" rx="54" ry="48" fill="#efba96"/>
+    <g fill="#e9af8c">
+      <ellipse cx="685" cy="134" rx="12" ry="8"/>
+      <ellipse cx="685" cy="230" rx="12" ry="8"/>
+    </g>
+    <path fill="url(#hair)" d="M638 142C650 126 669 130 684 131C720 131 744 151 744 182
+        C744 216 718 233 684 233C664 233 648 237 636 217Q650 217 648 202
+        Q645 186 636 178Q625 164 634 150L625 155Q627 144 638 142Z"/>
+  </g>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
+     text-anchor="middle" fill="#1d1d1f" font-size="27" font-weight="600" letter-spacing="-.6">
+    <text x="166" y="71">Coil Pro</text>
+    <text x="400" y="155" fill="#0066cc" font-size="34">+X</text>
+    <path d="M130 270V307" fill="none" stroke="#86868b" stroke-width="1.6"/>
+    <text x="130" y="341" fill="#4b4d54" font-size="25" font-weight="500">USB-C</text>
+    <text x="717" y="341">Stand here</text>
+  </g>
+</svg>

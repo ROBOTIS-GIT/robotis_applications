@@ -15,6 +15,7 @@ jobs:
     with:
       packages: |
         robotis_applications
+        robotis_rokoko
         robotis_vuer
       repos_file: robotis_applications_ci.repos
       rosdep_skip_keys: dynamixel_hardware_interface
