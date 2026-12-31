@@ -2,6 +2,11 @@
 Changelog for package robotis_applications
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+1.3.0 (2026-12-31)
+------------------
+* Added the robotis_rokoko package for SH5 arm teleoperation with Rokoko gloves and a Coil Pro
+* Contributors: Dayeon Woo
+
 1.2.0 (2026-12-15)
 ------------------
 * Add a VR watchdog for SH5, SG2, and W2 to stop teleoperation on input loss or publisher exit.

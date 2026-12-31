@@ -84,6 +84,17 @@ or shortcut:
 vr model:=hx5
 ```
 
+## Launch Rokoko Teleoperation
+
+The `robotis_rokoko` package moves the arms of the SH5 with Rokoko Smartgloves and a Coil Pro,
+without a headset:
+
+```bash
+ros2 launch robotis_rokoko rokoko_teleop.launch.py
+```
+
+See [robotis_rokoko/README.md](robotis_rokoko/README.md) for the setup and usage.
+
 ## Third-Party Notice
 
 This project uses [`vuer`](https://github.com/vuer-ai/vuer), which is licensed under the MIT License.
